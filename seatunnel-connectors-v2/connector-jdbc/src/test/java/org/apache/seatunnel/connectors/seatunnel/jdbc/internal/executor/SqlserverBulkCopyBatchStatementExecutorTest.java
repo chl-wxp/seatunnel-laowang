@@ -164,7 +164,7 @@ class SqlserverBulkCopyBatchStatementExecutorTest {
     }
 
     @Test
-    void testOffsetDateTimeUsesJdbc42MetadataAndDestinationScale() throws Exception {
+    void testDateTimeOffsetUsesExactTextMetadataAndValues() throws Exception {
         SQLServerConnection connection = Mockito.mock(SQLServerConnection.class);
         Statement statement = Mockito.mock(Statement.class);
         ResultSet result = Mockito.mock(ResultSet.class);
@@ -176,6 +176,11 @@ class SqlserverBulkCopyBatchStatementExecutorTest {
         Mockito.when(metadata.getColumnType(1)).thenReturn(-155);
         Mockito.when(metadata.getPrecision(1)).thenReturn(34);
         Mockito.when(metadata.getScale(1)).thenReturn(7);
+        Mockito.when(metadata.getColumnName(2)).thenReturn("existing_text");
+        Mockito.when(metadata.getColumnType(2)).thenReturn(-155);
+        Mockito.when(metadata.getPrecision(2)).thenReturn(34);
+        Mockito.when(metadata.getScale(2)).thenReturn(7);
+        String existingText = "2026-01-02 03:04:05.1234567 +05:45";
         OffsetDateTime value = OffsetDateTime.parse("2026-01-02T03:04:05.1234567+05:45");
         AtomicInteger observed = new AtomicInteger();
         try (MockedConstruction<SQLServerBulkCopy> mocked =
@@ -187,15 +192,155 @@ class SqlserverBulkCopyBatchStatementExecutorTest {
                                                     ISQLServerBulkData data =
                                                             invocation.getArgument(0);
                                                     Assertions.assertEquals(
+                                                            Types.VARCHAR, data.getColumnType(1));
+                                                    Assertions.assertEquals(
+                                                            36, data.getPrecision(1));
+                                                    Assertions.assertEquals(0, data.getScale(1));
+                                                    Assertions.assertEquals(
+                                                            -155, data.getColumnType(2));
+                                                    Assertions.assertEquals(
+                                                            34, data.getPrecision(2));
+                                                    Assertions.assertEquals(7, data.getScale(2));
+                                                    Assertions.assertTrue(data.next());
+                                                    Assertions.assertEquals(
+                                                            "2026-01-02 03:04:05.123456700 +05:45",
+                                                            data.getRowData()[0]);
+                                                    Assertions.assertEquals(
+                                                            existingText, data.getRowData()[1]);
+                                                    Assertions.assertTrue(data.next());
+                                                    Assertions.assertEquals(
+                                                            "2026-06-02 03:04:05.000000100 -07:00",
+                                                            data.getRowData()[0]);
+                                                    Assertions.assertTrue(data.next());
+                                                    Assertions.assertEquals(
+                                                            "1582-10-10 14:30:01.000000100 +00:00",
+                                                            data.getRowData()[0]);
+                                                    Assertions.assertTrue(data.next());
+                                                    Assertions.assertEquals(
+                                                            "2026-01-02 03:04:05.123499960 +05:45",
+                                                            data.getRowData()[0]);
+                                                    Assertions.assertTrue(data.next());
+                                                    Assertions.assertNull(data.getRowData()[0]);
+                                                    Assertions.assertFalse(data.next());
+                                                    observed.incrementAndGet();
+                                                    return null;
+                                                })
+                                        .when(bulk)
+                                        .writeToServer(Mockito.any(ISQLServerBulkData.class)))) {
+            SqlserverBulkCopyBatchStatementExecutor executor =
+                    new SqlserverBulkCopyBatchStatementExecutor(
+                            "dbo.target",
+                            Arrays.asList(
+                                    PhysicalColumn.of(
+                                            "offset_value",
+                                            BasicType.OFFSET_DATE_TIME_TYPE,
+                                            34L,
+                                            true,
+                                            null,
+                                            null),
+                                    PhysicalColumn.of(
+                                            "existing_text",
+                                            BasicType.STRING_TYPE,
+                                            34L,
+                                            true,
+                                            null,
+                                            null)));
+            executor.prepareStatements(connection);
+            executor.addToBatch(new SeaTunnelRow(new Object[] {value, existingText}));
+            executor.addToBatch(
+                    new SeaTunnelRow(
+                            new Object[] {
+                                OffsetDateTime.parse("2026-06-02T03:04:05.0000001-07:00"), null
+                            }));
+            executor.addToBatch(
+                    new SeaTunnelRow(
+                            new Object[] {
+                                OffsetDateTime.parse("1582-10-10T14:30:01.0000001Z"), null
+                            }));
+            executor.addToBatch(
+                    new SeaTunnelRow(
+                            new Object[] {
+                                OffsetDateTime.parse("2026-01-02T03:04:05.123499960+05:45"), null
+                            }));
+            executor.addToBatch(new SeaTunnelRow(new Object[] {null, null}));
+            executor.executeBatch();
+            Assertions.assertEquals(1, observed.get());
+            Mockito.verify(mocked.constructed().get(0)).close();
+        }
+    }
+
+    @Test
+    void testInvalidOffsetIsReportedAsDataError() throws Exception {
+        SQLServerConnection connection = Mockito.mock(SQLServerConnection.class);
+        Statement statement = Mockito.mock(Statement.class);
+        ResultSet result = Mockito.mock(ResultSet.class);
+        ResultSetMetaData metadata = Mockito.mock(ResultSetMetaData.class);
+        Mockito.when(connection.createStatement()).thenReturn(statement);
+        Mockito.when(statement.executeQuery(Mockito.anyString())).thenReturn(result);
+        Mockito.when(result.getMetaData()).thenReturn(metadata);
+        Mockito.when(metadata.getColumnType(1)).thenReturn(-155);
+        try (MockedConstruction<SQLServerBulkCopy> ignored =
+                Mockito.mockConstruction(
+                        SQLServerBulkCopy.class,
+                        (bulk, context) ->
+                                Mockito.doAnswer(
+                                                invocation -> {
+                                                    ISQLServerBulkData data =
+                                                            invocation.getArgument(0);
+                                                    Assertions.assertTrue(data.next());
+                                                    data.getRowData();
+                                                    return null;
+                                                })
+                                        .when(bulk)
+                                        .writeToServer(Mockito.any(ISQLServerBulkData.class)))) {
+            for (String input :
+                    Arrays.asList("2026-01-02T03:04:05+05:45:30", "2026-01-02T03:04:05+15:00")) {
+                SqlserverBulkCopyBatchStatementExecutor executor =
+                        new SqlserverBulkCopyBatchStatementExecutor(
+                                "dbo.target",
+                                Arrays.asList(
+                                        PhysicalColumn.of(
+                                                "offset_value",
+                                                BasicType.OFFSET_DATE_TIME_TYPE,
+                                                34L,
+                                                true,
+                                                null,
+                                                null)));
+                executor.prepareStatements(connection);
+                executor.addToBatch(new SeaTunnelRow(new Object[] {OffsetDateTime.parse(input)}));
+                SQLException error =
+                        Assertions.assertThrows(SQLException.class, executor::executeBatch);
+                Assertions.assertEquals("22007", error.getSQLState());
+            }
+        }
+    }
+
+    @Test
+    void testOffsetInputRetainsJdbc42MetadataForOtherTargets() throws Exception {
+        SQLServerConnection connection = Mockito.mock(SQLServerConnection.class);
+        Statement statement = Mockito.mock(Statement.class);
+        ResultSet result = Mockito.mock(ResultSet.class);
+        ResultSetMetaData metadata = Mockito.mock(ResultSetMetaData.class);
+        Mockito.when(connection.createStatement()).thenReturn(statement);
+        Mockito.when(statement.executeQuery(Mockito.anyString())).thenReturn(result);
+        Mockito.when(result.getMetaData()).thenReturn(metadata);
+        Mockito.when(metadata.getColumnType(1)).thenReturn(Types.TIMESTAMP);
+        OffsetDateTime value = OffsetDateTime.parse("2026-01-02T03:04:05+05:45");
+        AtomicInteger observed = new AtomicInteger();
+        try (MockedConstruction<SQLServerBulkCopy> ignored =
+                Mockito.mockConstruction(
+                        SQLServerBulkCopy.class,
+                        (bulk, context) ->
+                                Mockito.doAnswer(
+                                                invocation -> {
+                                                    ISQLServerBulkData data =
+                                                            invocation.getArgument(0);
+                                                    Assertions.assertEquals(
                                                             Types.TIMESTAMP_WITH_TIMEZONE,
                                                             data.getColumnType(1));
-                                                    Assertions.assertEquals(
-                                                            34, data.getPrecision(1));
-                                                    Assertions.assertEquals(7, data.getScale(1));
                                                     Assertions.assertTrue(data.next());
                                                     Assertions.assertEquals(
                                                             value, data.getRowData()[0]);
-                                                    Assertions.assertFalse(data.next());
                                                     observed.incrementAndGet();
                                                     return null;
                                                 })
@@ -216,7 +361,6 @@ class SqlserverBulkCopyBatchStatementExecutorTest {
             executor.addToBatch(new SeaTunnelRow(new Object[] {value}));
             executor.executeBatch();
             Assertions.assertEquals(1, observed.get());
-            Mockito.verify(mocked.constructed().get(0)).close();
         }
     }
 

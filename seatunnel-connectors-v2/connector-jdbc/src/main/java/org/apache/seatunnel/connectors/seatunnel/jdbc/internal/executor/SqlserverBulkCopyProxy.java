@@ -195,7 +195,7 @@ final class SqlserverBulkCopyProxy implements AutoCloseable {
 
         int getScale(int column);
 
-        Object[] getRowData();
+        Object[] getRowData() throws SQLException;
 
         boolean next();
     }
